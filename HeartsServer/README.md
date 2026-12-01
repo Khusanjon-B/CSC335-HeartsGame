@@ -1,15 +1,18 @@
 # Hearts Server — Current State
 
-_Last updated: 2026-11-23_
+_Last updated: 2026-11-25_
 
 A Qt 6 app that accepts TCP connections from Hearts clients, handles
-accounts (register / login / logout / password recovery / lockout), and stores players in
+accounts (register / login / logout / change password / password recovery / lockout), and stores players in
 a SQLite database. The terminal shows the log, and a **Server Monitoring GUI** window lets
 the admin see who's connected, who's logged in, the registered count, and locked
 accounts, and unlock them. Players can create, list, join, and leave lobbies, and the host can start a
-4-player game; the server then seats everyone, shuffles, deals, and runs the 3-card pass. Trick play isn't built yet.
+4-player game; the server then seats everyone, shuffles, deals, runs the 3-card pass, and checks every card played
+against the Hearts rules and decides who wins each trick. Rounds are scored (with Shoot the Moon) until someone
+reaches 100; then the match is saved and players can look up their match history and win/loss stats. All four can
+vote to play again. A player who drops out mid-game can log back in and carry on.
 
-**Message protocol:** [PROTOCOL.md](PROTOCOL.md) · **Manual test checklist:** [TESTING.md](TESTING.md)
+**Message protocol:** [PROTOCOL.md](PROTOCOL.md) · **Manual test checklist:** [TESTING.md](TESTING.md) · **Test results:** [TEST_RESULTS.md](TEST_RESULTS.md)
 
 ---
 
@@ -26,6 +29,8 @@ accounts, and unlock them. Players can create, list, join, and leave lobbies, an
 | Username / password rules, one email per account | ✅ Working (tested) |
 | `server.ini` config file | ✅ Working (tested) |
 | Password recovery with a pin | ✅ Working (tested) |
+| Change password while logged in (#86, UC 4) | ✅ Working (tested) |
+| `ping` connection check (#89, UC 22) | ✅ Working (tested) |
 | Salted SHA-256 for passwords and pins | ✅ Working |
 | Per-connection message history | ✅ Working (last 100 messages) |
 | Log file + terminal logging | ✅ Working |
@@ -42,7 +47,13 @@ accounts, and unlock them. Players can create, list, join, and leave lobbies, an
 | Table setup: seats + scores 0 (#71) | ✅ Working (tested) |
 | Shuffle, deal 13 each, 3-card pass (left / right / across / hold) (#70) | ✅ Working (tested) |
 | 2 of Clubs holder prompted to lead trick 1 (#70) | ✅ Working (tested) |
-| Trick play, scoring, game end, play again (#66, #69, #68, #67) | ❌ Not started |
+| Card play with the Hearts rules, trick winner (#66) | ✅ Working (tested) |
+| Round scoring + Shoot the Moon, next round or game end at 100 (#69) | ✅ Working (tested) |
+| Game end: final results, match saved to the DB (#68) | ✅ Working (tested) |
+| Match history + win/loss stats (`get_match_history`, #87, UC 6) | ✅ Working (tested) |
+| Play again voting (#67, UC 21) | ✅ Working (tested) |
+| Disconnect mid-game pauses; rejoin on login; host can disband (#88) | ✅ Working (tested) |
+| Leaving a started game stops it for everyone (#88) | ✅ Working (tested) |
 
 ---
 
@@ -74,14 +85,17 @@ Starting the server opens **two windows**:
 | `MonitorWindow.h/.cpp` | The Server Monitoring GUI window |
 | `GameManager.h/.cpp` | One game session: lobbyId, its `Lobby`, state (waiting / in game), join and start rules |
 | `Lobby.h` | The players in a lobby, in seat order (host first) |
-| `Table.h/.cpp` | The game table: seats, scores, hands, rounds, passing |
-| `Card.h` | One card, plus the `"QS"` / `"10H"` card codes |
+| `Table.h/.cpp` | The game table: seats, scores, rounds, passing, and playing cards |
+| `GameState.h/.cpp` | The cards in play in one round: hands, the current trick, whose turn, tricks taken, and the Hearts rules |
+| `Card.h` | One card, the `"QS"` / `"10H"` card codes, and card points |
 | `Deck.h` | 52-card deck: `newDeck()`, `shuffle()`, `dealCards()` |
-| `Database.h/.cpp` | All SQL. Every DB read and write goes through this class |
+| `Database.h/.cpp` | All SQL (players, matches). Every DB read and write goes through this class |
 | `PasswordHasher.h/.cpp` | Salted SHA-256: `hash()` for new secrets, `verify()` for checking them |
 | `Message.h` | `struct Message`, the requestId rules, and `redactSecrets()` |
 | `ErrorCodes.h` | Every error code the server can send |
 | `PROTOCOL.md` | The message protocol spec, written to match the team Google Doc |
+| `TESTING.md` | Manual test protocol: steps and expected results, by feature |
+| `TEST_RESULTS.md` | Dated test runs: what was tested, the actual output, pass/fail (team notes 11/3, 11/24) |
 | `Connection.h` | `struct Connection`: one connected client, including its message history |
 | `Log.h/.cpp` | `logMessage()` writes to the terminal and the log file |
 | `Config.h/.cpp` | Reads `server.ini` (port, lockout limits, max games) |
@@ -118,7 +132,8 @@ Every outgoing message goes through **`sendMessage`**, which adds `command` and
 2. `login` succeeds → `playerId`, `username`, and `verified` are filled in, and the DB row is marked connected.
 3. `start_lobby` / `join_lobby` → `lobbyId` is set. `leave_lobby` clears it (see [Game sessions](#game-sessions-and-lobbies-64-63--use-cases-811)).
 4. `logout` → they leave any lobby, the login fields are cleared, and the DB row is marked disconnected. The socket stays open.
-5. Socket disconnects → same as logout (including leaving the lobby), then they're removed from `m_connections`.
+5. Socket disconnects → same as logout, then they're removed from `m_connections`.
+   Exception: a non-host in a **running game** keeps their seat and the game pauses (#88). Their next `login` puts them back.
 
 ### `struct Connection`
 | Field | Type | Meaning |
@@ -158,6 +173,8 @@ The short version:
 | `login` | `username`, `password` | `MISSING_FIELDS`, `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `ALREADY_LOGGED_IN`, `ACCOUNT_IN_USE` |
 | `logout` | _(none)_ | `NOT_LOGGED_IN` |
 | `recover_password` | `username`, `email`, `pin`, `newPassword` | `MISSING_FIELDS`, `RECOVERY_FAILED`, `ACCOUNT_IN_USE`, `INVALID_PASSWORD`, `SERVER_ERROR` |
+| `change_password` | `currentPassword`, `newPassword` | `NOT_LOGGED_IN`, `MISSING_FIELDS`, `INVALID_CREDENTIALS`, `INVALID_PASSWORD`, `SAME_PASSWORD`, `SERVER_ERROR` |
+| `ping` | _(none)_; works before login | — (reply has `serverTime`) |
 | `start_lobby` | _(none)_ | `NOT_LOGGED_IN`, `ALREADY_IN_LOBBY`, `COULD_NOT_CREATE_LOBBY` |
 | `get_lobbies` | _(none)_ | `NOT_LOGGED_IN` |
 | `join_lobby` | `lobbyId` | `NOT_LOGGED_IN`, `MISSING_FIELDS`, `LOBBY_NOT_FOUND`, `LOBBY_FULL`, `GAME_ALREADY_STARTED`, `ALREADY_IN_LOBBY` |
@@ -172,7 +189,20 @@ The short version:
 | _(server)_ `round_started` (private) | `lobbyId`, `round`, `passDirection`, `passTo`, `hand` | — |
 | _(server)_ `player_passed` | `lobbyId`, `username` | — |
 | _(server)_ `cards_received` (private) | `lobbyId`, `from`, `cards`, `hand` | — |
-| _(server)_ `player_turn` | `lobbyId`, `username`, `playerNum`, `trick` | — |
+| _(server)_ `player_turn` | `lobbyId`, `username`, `playerNum`, `trick`, `leading`, `legalCards` (only for that player) | — |
+| `play_card` | `card` | `NOT_LOGGED_IN`, `NOT_IN_GAME`, `INVALID_CARDS`, `NOT_YOUR_TURN`, `CARD_NOT_IN_HAND`, `MUST_LEAD_TWO_OF_CLUBS`, `MUST_FOLLOW_SUIT`, `NO_POINTS_FIRST_TRICK`, `HEARTS_NOT_BROKEN` |
+| _(server)_ `card_played` | `lobbyId`, `username`, `playerNum`, `card`, `trick`, `cardsOnTable`, `heartsBroken` | — |
+| _(server)_ `trick_won` | `lobbyId`, `username`, `playerNum`, `trick`, `cards`, `points` | — |
+| _(server)_ `round_ended` | `lobbyId`, `round`, `roundPoints`, `scores`, `shotTheMoon` | — |
+| _(server)_ `game_ended` | `lobbyId`, `players`, `scores`, `places`, `winners`, `rounds`, `matchId`, `saved`, `message` | — |
+| `get_match_history` | _(none)_ | `NOT_LOGGED_IN`, `SERVER_ERROR` |
+| `play_again` | `vote` (optional, default `true`) | `NOT_LOGGED_IN`, `NOT_IN_GAME`, `GAME_NOT_OVER`, `ALREADY_VOTED` |
+| `disband_game` | _(none)_; host, while paused | `NOT_LOGGED_IN`, `NOT_IN_GAME`, `NOT_HOST`, `GAME_NOT_PAUSED` |
+| _(server)_ `play_again_vote` | `lobbyId`, `username`, `votes`, `needed` | — |
+| _(server)_ `player_disconnected` / `player_reconnected` | `lobbyId`, `username`, `playerNum` (+ `message`) | — |
+| _(server)_ `game_rejoined` (private) | the whole table: `players`, `scores`, `round`, `phase`, `hand`, `cardsOnTable`, `turn`, ... | — |
+| _(server)_ `game_stopped` | `lobbyId`, `username`, `reason` (`player_left` / `declined` / `host_disbanded`), `message` | — |
+| `pass_cards`, `play_card` while paused | | `GAME_PAUSED` |
 
 ### Adding a new command
 1. Declare `void handleXxx(Connection& conn, const Message& request);` in `Server.h`.
@@ -194,6 +224,7 @@ The short version:
 | One email = one account | Notes 10/1, test case 2.2 | `INVALID_CREDENTIALS` ("email already in use") |
 | One login per account at a time | Notes 10/27 | `ACCOUNT_IN_USE` |
 | No password recovery while the account is logged in | Notes 10/27 | `ACCOUNT_IN_USE` |
+| Change password: must know the current one, and the new one must differ | Use case 4, test cases 4.1–4.3 | `INVALID_CREDENTIALS`, `SAME_PASSWORD` |
 
 The notes also mention a 15–128 character password rule. That conflicts with the client's
 rule, so the server follows the client (it's the one already built). The limits are constants
@@ -215,8 +246,11 @@ lockoutMinutes=5
 
 [games]
 maxConcurrentGames=1
+gameOverScore=100
 ```
-- **First run:** the file is created next to the exe with these defaults.
+- **`gameOverScore`:** the game ends when someone reaches it. The notes say "User decides the ending score (default 100 points or more)".
+  Lower it (e.g. `30`) to test game end quickly.
+- **First run:** the file is created next to the exe with these defaults. Settings missing from an older file are added to it.
 - **Applying changes:** edit the file and restart the server.
 - **Bad values** fall back to the default, with a warning in the log.
 - **The port** can still be overridden on the command line: `test_server 6000`.
@@ -260,14 +294,22 @@ The server creates one **`GameManager`** per game (class diagram, notes 10/6). E
 **`Lobby`**: the players in seat order, host first.
 
 ```
-start_lobby --> [Waiting for players] --(4 players + host sends start_game)--> [In game]
-                     |     ^
-      join / leave --+-----+        the host leaves (leave_lobby, logout, or disconnect) --> disbanded
+start_lobby --> [Waiting for players] --(4 players + host sends start_game)--> [In game] <-------------+
+                     |     ^                                                      |                    |
+      join / leave --+-----+                                 someone reaches 100 --> [Finished] --(4 x play_again)
+the host leaves (leave_lobby, logout, or disconnect), any state --> disbanded
 ```
-- **Seats:** `players[0]` is the host (`playerNum` 1). The others are in join order. When someone leaves, the players after them move up.
-- **Leaving:** `leave_lobby`, `logout`, and **disconnecting** all go through `Server::leaveLobby()`, so they behave the same.
-- **Host leaves:** everyone gets `host_left` and is taken out of the lobby, and the `GameManager` is deleted (use case 10).
-- **Non-host leaves:** the lobby stays open, and the others get `player_left` with the new `players` (use case 11 extension).
+- **Seats:** `players[0]` is the host (`playerNum` 1). The others are in join order. When someone leaves a lobby, the players after them move up.
+- **Leaving:** `leave_lobby`, `logout`, and disconnecting all go through `Server::leaveLobby()`. A disconnect during a running game goes through `pauseForDisconnect()` first.
+- **Host leaves:** everyone gets `host_left` and is taken out, and the `GameManager` is deleted (use case 10). This applies in every state.
+- **Non-host leaves a lobby:** the lobby stays open, and the others get `player_left` with the new `players` (use case 11 extension).
+- **Non-host leaves a started or finished game** (on purpose): Hearts needs 4 players, so everyone gets `game_stopped` and goes back to the menu (`Server::disbandGame()`).
+- **Non-host disconnects mid-game** (#88, test case 19.2):
+  - The game is **paused**. The player keeps their seat and cards, and the others get `player_disconnected`.
+  - **They log back in:** they get `game_rejoined` with the whole table state, and play resumes.
+  - **They don't come back:** the host can send `disband_game`.
+- **Play again** (#67, use case 21): after `game_ended`, all 4 send `play_again` → `GameManager::playAgain()` gives a new `Table` (same seats, scores 0) and deals round 1.
+  Any "no" vote, leave, or disconnect → `game_stopped` and everyone goes to the main menu (test case 22.1).
 - **Starting:** only the host can start, and only with exactly 4 players. The lobby then closes to new players.
 - **Game limit:** `maxConcurrentGames` in `server.ini` (default 1). A new `start_lobby` past the limit gets `COULD_NOT_CREATE_LOBBY`.
 - **Starting** creates the game's `Table` (see the next section).
@@ -295,10 +337,50 @@ The `Table` never sends messages itself. `Server::announceRound()`, `handlePassC
 
 ---
 
+## Playing tricks (#66 · use case 18)
+
+The cards in play live in a **`GameState`** (class diagram: `playerHands[][]`, `playerTricksTaken[][]`,
+`activePlayer`, `playedCards[]`, `placeCard()`), owned by the `Table` and reset every round.
+
+- **Turns:** `player_turn` goes to everyone. The player whose turn it is also gets `legalCards`, so the client can grey out the rest.
+- **Checking a card:** `GameState::validateCard()` applies the rules in order:
+  1. your turn and your card
+  2. the 2 of Clubs leads trick 1
+  3. follow suit
+  4. no hearts or Queen of Spades on trick 1 (unless that's all you have)
+  5. no leading hearts until they're broken (unless that's all you have)
+
+  Each broken rule has its own error code, and the player just picks again (use case 18 extension a).
+- **After each card:** everyone gets `card_played` with the whole trick so far (use case 18 step 2).
+- **After the 4th card:** `determineTrickWinner()` finds the highest card of the led suit. Everyone gets `trick_won`, and the winner leads next.
+- **After 13 tricks:** `Server::finishRound()` scores the round (#69).
+
+`legalCards()` uses the same `validateCard()`, so what the client is offered and what the server accepts can never disagree.
+
+---
+
+## Scoring, game end, and match history (#69, #68, #87 · use cases 19, 20, 6)
+
+- **Round scoring:** after trick 13, `Table::updateScore()` adds each player's points (hearts 1, Queen of Spades 13).
+  - **Shoot the Moon:** a player who took all 26 points scores 0, and the others get 26.
+  - Everyone gets `round_ended`.
+- **Next round or end:**
+  - **Nobody at `gameOverScore` (100):** the next round is dealt, and the pass direction keeps rotating.
+  - **Somebody is:** `Server::endGame()` runs.
+- **Game end:** the `GameManager` state becomes **Finished**. `Table::places()` ranks players by score (lowest = 1st; ties share a place). Then:
+  - `Database::saveMatch()` writes the match in one transaction.
+  - Everyone gets `game_ended` with the scores, places and winners.
+  - If the DB write fails, `game_ended` still goes out, with `saved:false` and the use case 20 database error message.
+- **Match history:** `get_match_history` returns the player's matches, newest first, plus stats (games, wins, losses, win %). Stats are counted from the match rows, not stored separately, so they can't drift.
+
+The monitor shows `Game over after N round(s)` for a finished game.
+
+---
+
 ## Passwords and pins
 
 `PasswordHasher` stores `hash = SHA-256(salt + secret)` with a new random 16-byte salt for
-every password and pin. Both are kept as hex text. Login and recovery hash the input with
+every password and pin. Both are kept as hex text. Login, recovery and change password hash the input with
 the stored salt and compare the results. Plain-text passwords and pins are never stored or logged.
 
 This is a single SHA-256 pass: simple, and good enough for a class project.
@@ -326,11 +408,25 @@ SQLite through Qt's built-in `QSQLITE` driver, so no separate SQLite install is 
 | `failed_attempts` | INTEGER | Wrong passwords in a row. Reset on success or unlock _(v3)_ |
 | `locked_until` | TEXT | ISO time the lock ends; NULL or past means not locked _(v3)_ |
 
+### Tables `matches` and `match_players` (schema version 4)
+"Match DB" in the class diagram. One `matches` row per finished game, and one `match_players` row per player in it.
+
+| Table | Column | Notes |
+|---|---|---|
+| `matches` | `match_id` | INTEGER PK AUTOINCREMENT |
+| | `played_at` | ISO timestamp of the game end |
+| | `rounds` | How many rounds were played |
+| `match_players` | `match_id`, `player_id` | Primary key together |
+| | `seat` | 0–3 |
+| | `score` | Final score |
+| | `place` | 1 = won (ties share a place) |
+
 ### Schema versions
 The database file remembers its layout version in SQLite's `PRAGMA user_version`.
 At startup, `Database::prepareSchema()` upgrades older files:
 - **v0/v1** (plain-text passwords): the old table is **renamed to `players_old`** (kept, not deleted). Those accounts must register again.
 - **v2 → v3:** the `failed_attempts` and `locked_until` columns are added. **All accounts are kept.**
+- **v3 → v4:** the `matches` and `match_players` tables are added. Nothing else changes. **All accounts are kept.**
 
 **To change the table:** edit the `CREATE TABLE`, bump `kSchemaVersion`, and add an upgrade step for the previous version (usually `ALTER TABLE ... ADD COLUMN`).
 
@@ -357,12 +453,41 @@ with `***`. The exception is lines that aren't valid JSON, which are logged as-i
 - [ ] No limit on wrong pin attempts. A 4-digit pin could be guessed by trying them all.
 - [ ] No email verification (the use cases mark it "may not be implemented").
 - [ ] `hearts.db` and the logs live in the build folder; deleting the build folder deletes them.
-- [ ] Trick play, scoring, game end, play again (#66, #69, #68, #67)
-- [ ] Reconnecting to a game after a disconnect (test case 19.2); for now the others just get `player_left`
+- [ ] A disconnected player who never comes back keeps the game paused until the host disbands it (no timeout yet; the notes mention a possible grace period)
+- [ ] GUI checks (section J, M5, M17, O15, P7, Q-monitor) haven't been re-run by hand since 11-23; see TEST_RESULTS.md
 
 ---
 
 ## Change log
+
+### 2026-11-25 (d) — Play again, leaving and disconnecting mid-game (#67, #88)
+- **New command `play_again`** (`vote`, default true). When all 4 vote yes, a new game starts with the same players and scores 0; a "no" vote ends it for everyone. New event `play_again_vote`.
+- **Disconnects:** a non-host dropping out of a running game **pauses** it (`player_disconnected`). Logging back in sends `game_rejoined` with the whole table, and play resumes (`player_reconnected`, then `player_turn`).
+- **New command `disband_game`** (host, while paused).
+- **Leaving on purpose:** a non-host leaving a started or finished game stops it for everyone (`game_stopped`, with a `reason`).
+- **New error codes:** `GAME_PAUSED`, `GAME_NOT_PAUSED`, `GAME_NOT_OVER`, `ALREADY_VOTED`.
+- **Monitor** shows `Paused - waiting for carol` and `… 2/4 voted to play again`.
+- **Refactor:** the code that disbands a game is now shared (`Server::disbandGame()`).
+
+### 2026-11-25 (c) — Scoring, game end, match history (#69, #68, #87)
+- **Rounds are scored** with Shoot the Moon (`Table::updateScore()`), and everyone gets `round_ended`. Then the next round is dealt, or the game ends at `gameOverScore`.
+- **Game end:** the new `GameManager` state is **Finished**. Everyone gets `game_ended` with scores, places and winners (lowest score wins, ties share).
+- **DB schema v4:** new `matches` and `match_players` tables. `Database::saveMatch()` and `getMatchHistory()`. v3 files are upgraded in place.
+- **New command `get_match_history`** with stats: games played, wins, losses, win %.
+- **New `server.ini` setting `gameOverScore`** (default 100). Missing settings are now added to an existing `server.ini`.
+- **New `TEST_RESULTS.md`:** dated test runs with actual outputs (team notes 11/3 and 11/24).
+
+### 2026-11-25 (b) — Playing tricks (#66)
+- **New class `GameState`** (class diagram). It holds the hands, the current trick, whose turn it is, tricks taken, and the Hearts rules. The `Table` owns one.
+- **New command `play_card`.** New events `card_played` and `trick_won`.
+- **`player_turn`** is now sent for every turn, with `leading`, and with `legalCards` for the player whose turn it is.
+- **New error codes:** `NOT_YOUR_TURN`, `CARD_NOT_IN_HAND`, `MUST_LEAD_TWO_OF_CLUBS`, `MUST_FOLLOW_SUIT`, `NO_POINTS_FIRST_TRICK`, `HEARTS_NOT_BROKEN`.
+- **Monitor** shows `In game - round 1, trick 5`.
+
+### 2026-11-25 (a) — Change password + ping (#86, #89)
+- **New command `change_password`** (`currentPassword`, `newPassword`) for logged-in players (use case 4). New error code `SAME_PASSWORD`.
+- `currentPassword` is added to the redacted fields, so it never reaches the log.
+- **New command `ping`** → `ping_result` with `serverTime` (use case 22). Works before login. The client retry rules are in PROTOCOL.md.
 
 ### 2026-11-23 (d) — Table setup, dealing, passing (#71, #70)
 - **New classes:** `Card`, `Deck`, and `Table`, from the class diagram.

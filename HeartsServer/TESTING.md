@@ -4,7 +4,7 @@ A running checklist of tests a person runs by hand to check the server.
 **Add new tests whenever a server feature is added.** Don't delete old ones;
 they're the regression suite.
 
-_Last updated: 2026-11-23 (covers: dealing/passing, lobbies/game sessions, connections, protocol, error codes, register, login/logout,
+_Last updated: 2026-11-25 (covers: play again/disconnects, scoring/game end/match history, trick play, change password/ping, dealing/passing, lobbies/game sessions, connections, protocol, error codes, register, login/logout,
 lockout, password recovery, hashing, history, logging, console, monitoring GUI, DB schema)_
 
 ---
@@ -48,6 +48,10 @@ Open `hearts.db` with [DB Browser for SQLite](https://sqlitebrowser.org/), or ru
 ### Recording results
 Fill in the **Result** column with ✅ / ❌ and the date, e.g. `✅ 11-16`. If a test fails,
 add a note under [Failures](#failures).
+
+**Then log the run in [TEST_RESULTS.md](TEST_RESULTS.md)** (team notes 11/3 and 11/24): the date, the commit you tested,
+who ran it, and the **actual output** for each test. This file is the *protocol* (what to do and what should happen);
+TEST_RESULTS.md is the *record* of what actually happened.
 
 ---
 
@@ -172,9 +176,10 @@ _Needs `alice` registered with email `alice@example.com` and pin `0042`._
 | H1 | Register a user, stop the server, start it again, log in | Login works (data persisted) | |
 | H2 | Kill the server while logged in (Stop button in Qt Creator), restart | Startup resets `connected` to 0 for everyone | |
 | H3 | **With an old (pre-11-16) DB:** start the server | Logs `old players table (schema v0) renamed to players_old`; both tables exist | |
-| H4 | After H3, check `PRAGMA user_version` | `3` | |
+| H4 | After H3, check `PRAGMA user_version` | `4` | |
 | H5 | Restart after H3 | No rename message the second time | |
 | H6 | **With a v2 DB (made 11-16 to 11-22):** start the server | Logs `upgraded from schema v2 to v3`; **all existing accounts still log in**; `failed_attempts` and `locked_until` columns exist | |
+| H7 | **With a v3 DB (made 11-23 to 11-24):** start the server | Logs `upgraded from schema v3 to v4 (match tables added)`; all accounts kept; `matches` and `match_players` exist; `PRAGMA user_version` is `4` | |
 
 ## I. Failed logins and lockout (issue #54 · use case 7 · test case 7)
 
@@ -224,6 +229,8 @@ _Use the "Hearts Server Monitor" window. Open 2–3 `send.py` clients._
 | K3 | Set `lockoutMinutes=1`, lock an account | `lockedUntil` ≈ now + 1 min | |
 | K4 | Set `port=6000`, restart with no arguments | Listens on 6000; `test_server 5000` still overrides it | |
 | K5 | Set `maxFailedLogins=abc` | Log shows `bad value ... using default 3` | |
+| K6 | Use a `server.ini` with no `gameOverScore` line, start the server | The line `gameOverScore=100` is added to the file; the other values are left alone | |
+| K7 | Set `gameOverScore=30`, restart, play | The game ends after the first round where someone reaches 30 | |
 
 ## L. Lobbies and game sessions (#64, #63 · use cases 8–11 · test cases 9–12)
 
@@ -271,12 +278,99 @@ _Get 4 logged-in clients into one lobby (section L) and have the host send `star
 | M11 | Same player passes again | `ALREADY_PASSED` | |
 | M12 | No one else has passed yet | Nobody gets `cards_received` or `player_turn` yet | |
 | M13 | The other 3 pass | Each gets `cards_received`: `from` = the player before them, `cards` = exactly what that player passed, `hand` = 13 cards without the ones they passed | |
-| M14 | Right after M13 | All 4 get `player_turn` naming the player whose new `hand` has `"2C"`, with their `playerNum`, and `trick` 1 (TC 18) | |
+| M14 | Right after M13 | All 4 get `player_turn` naming the player whose new `hand` has `"2C"`, with their `playerNum`, `trick` 1 and `"leading":true`; only that player's copy has `"legalCards":["2C"]` (TC 18) | |
 | M15 | Anyone sends `pass_cards` after M14 | `NOT_PASSING_PHASE` | |
 | M16 | A player who isn't in a game sends `pass_cards` | `NOT_IN_GAME` | |
-| M17 | Monitor after M14 | `In game - round 1, playing` | |
+| M17 | Monitor after M14 | `In game - round 1, trick 1` | |
 
 _Rounds 2–4 (right, across, hold) can't be reached until scoring (#69) is built. The rotation was checked with a direct test of `Table`._
+
+## N. Change password and ping (#86, #89 · use cases 4, 22 · test cases 4–4.3, 23)
+
+_One `send.py` client. Register `alice` with password `Hearts#2026`._
+
+| ID | Send / do | Expected | Result |
+|---|---|---|---|
+| N1 | Not logged in: `{"command":"ping","requestId":1}` | `ping_result`, success, `"message":"pong"`, a `serverTime` (TC 23) | |
+| N2 | Not logged in: `change_password` | `NOT_LOGGED_IN` | |
+| N3 | Log in, then `{"command":"change_password","requestId":3,"newPassword":"N3wHearts#26"}` | `MISSING_FIELDS` | |
+| N4 | `change_password` with `"currentPassword":"Wrong#2026"` | `INVALID_CREDENTIALS`, "your current password is incorrect" (TC 4.1) | |
+| N5 | Right current password, `"newPassword":"short"` | `INVALID_PASSWORD` with the password rule (TC 4.2) | |
+| N6 | Right current password, new = current | `SAME_PASSWORD` (TC 4.3) | |
+| N7 | `{"command":"change_password","requestId":7,"currentPassword":"Hearts#2026","newPassword":"N3wHearts#26"}` | Success, "password changed"; still logged in (TC 4) | |
+| N8 | `logout`, then log in with the **old** password | `INVALID_CREDENTIALS` | |
+| N9 | Log in with `N3wHearts#26` | Success | |
+| N10 | Look at the log | Both passwords show as `"***"` | |
+| N11 | Stop the server, then send `ping` from the client | No reply (the client should show its connection error after 3 tries) | |
+
+## O. Playing tricks (#66 · use case 18 · test cases 19, 19.1)
+
+_Continue from section M (passing done, `player_turn` received). "Leader" = the player named in `player_turn`._
+
+| ID | Send / do | Expected | Result |
+|---|---|---|---|
+| O1 | Before passing finishes, anyone: `{"command":"play_card","requestId":30,"card":"2C"}` | `NOT_YOUR_TURN`, "cards are still being passed" | |
+| O2 | A player who isn't the leader plays a card | `NOT_YOUR_TURN` | |
+| O3 | Leader plays `"1X"` | `INVALID_CARDS` | |
+| O4 | Leader plays a card they don't have | `CARD_NOT_IN_HAND` | |
+| O5 | Leader plays anything but `"2C"` | `MUST_LEAD_TWO_OF_CLUBS` (TC 19.1) | |
+| O6 | Leader plays `"2C"` | Success with their new `hand` (12 cards); all 4 get `card_played` with `cardsOnTable` holding 1 card; the next seat gets `player_turn` with `legalCards` | |
+| O7 | Next player has a club but plays another suit | `MUST_FOLLOW_SUIT` (TC 19.1) | |
+| O8 | A player with **no clubs** on trick 1 tries a heart or `"QS"` (if they have another card) | `NO_POINTS_FIRST_TRICK` | |
+| O9 | All 4 play | Everyone gets `trick_won`: the highest club wins, `points` 0 (no points allowed on trick 1); then `player_turn` names the winner with `"leading":true` (TC 19) | |
+| O10 | Before any heart has been played, the leader leads a heart (and has other suits) | `HEARTS_NOT_BROKEN` | |
+| O11 | Someone who can't follow suit plays a heart | Accepted; `card_played` has `"heartsBroken":true`; hearts can now be led | |
+| O12 | A trick containing `"QS"` and 2 hearts | `trick_won` `points` = 15 | |
+| O13 | Compare `legalCards` with the rules in each `player_turn` | They always match what the server accepts | |
+| O14 | Play all 13 tricks | The points in all the `trick_won` messages add up to 26; every hand is empty | |
+| O15 | Monitor during play | `In game - round 1, trick N` | |
+
+## P. Scoring, game end, and match history (#69, #68, #87 · use cases 19, 20, 6 · test cases 20, 21, 6, 6.1)
+
+_Tip: set `gameOverScore=30` in `server.ini` and restart, so a game ends after 1–3 rounds instead of ~10.
+Keep a tally of each player's `trick_won` points per round._
+
+| ID | Send / do | Expected | Result |
+|---|---|---|---|
+| P1 | Play all 13 tricks of a round | Everyone gets `round_ended`: `roundPoints` = each player's tally, `scores` = running totals, `shotTheMoon` `""` (TC 20) | |
+| P2 | One player takes all 13 hearts and the Queen of Spades | `round_ended`: that player 0, the others 26 each; `shotTheMoon` = their name (TC 20) | |
+| P3 | After a round where nobody reached the limit | A new `round_started` arrives right away: round 2 `right`, round 3 `across`, round 4 `hold` (no passing, `player_turn` comes straight away), round 5 `left` | |
+| P4 | A round ends with someone at or above `gameOverScore` | Everyone gets `game_ended` with `players`, `scores`, `places`, `winners` (lowest score), `saved:true`, a `matchId` (TC 21) | |
+| P5 | Two players tie for the lowest score at the end | Both are in `winners`, and both have place 1 | |
+| P6 | After P4, anyone: `play_card` | `NOT_YOUR_TURN` | |
+| P7 | Monitor after P4 | `Game over after N round(s)` | |
+| P8 | DB after P4 | One `matches` row; 4 `match_players` rows with each seat, score, place | |
+| P9 | A player from the game: `{"command":"get_match_history","requestId":50}` | `matches` has the game with their `score`, `place`, `won`, and all 4 `players`; `stats`: `gamesPlayed` 1, `wins` 1 or 0, `losses` the opposite, `winPercentage` 100 or 0 (TC 6) | |
+| P10 | A new account: `get_match_history` | `matches:[]`, all stats 0, "No matches played yet." (TC 6.1) | |
+| P11 | Not logged in: `get_match_history` | `NOT_LOGGED_IN` | |
+| P12 | Right after `start_game`, in DB Browser rename table `matches` to `matches_x` and click **Write Changes**; play to the end | `game_ended` still arrives, with `saved:false`, `matchId` -1, "An error occurred while trying to reach the database."; log says `COULD NOT SAVE the match` (UC 20 exception). Rename it back afterwards: `get_match_history` shows nothing half-saved | |
+| P13 | Restart the server, then `get_match_history` | The saved matches are still there | |
+
+## Q. Play again, leaving, and disconnecting mid-game (#67, #88 · use cases 10, 18b, 21 · test cases 12.2, 19.2, 22, 22.1)
+
+_4 clients: alice (host), bob, carol, dave. Use `gameOverScore=10` so games end quickly. "Close" = close that `send.py` window._
+
+| ID | Send / do | Expected | Result |
+|---|---|---|---|
+| Q1 | Mid-game, bob: `{"command":"play_again","requestId":80}` | `GAME_NOT_OVER` | |
+| Q2 | After `game_ended`, alice: `play_again` | Success, `votes:["alice"], needed:4`; the other 3 get `play_again_vote` | |
+| Q3 | alice: `play_again` again | `ALREADY_VOTED` | |
+| Q4 | bob, carol, dave: `play_again` | After the 4th vote, all 4 get `game_started` with the same `players` and `scores:[0,0,0,0]`, then `round_started` round 1 `left` (TC 22) | |
+| Q5 | After the next `game_ended`, alice votes yes, then bob: `{"command":"play_again","requestId":85,"vote":false}` | bob: success "you left the game"; alice, carol and dave get `game_stopped` with `reason:"declined"`; everyone's `leave_lobby` now says `NOT_IN_LOBBY` (TC 22.1) | |
+| Q6 | After a `game_ended`, carol: `leave_lobby` | The others get `game_stopped`, `reason:"player_left"`, "carol left, so there won't be a rematch." (TC 22.1) | |
+| Q7 | Mid-game, carol: `leave_lobby` | The others get `game_stopped`, "carol left, so the game was stopped."; the monitor shows no games | |
+| Q8 | Mid-game, nobody missing, alice: `disband_game` | `GAME_NOT_PAUSED` | |
+| Q9 | During passing (alice has already passed), **close** carol | The others get `player_disconnected` (carol, `playerNum` 3); the monitor shows `Paused - waiting for carol` (TC 19.2) | |
+| Q10 | bob: `pass_cards` | `GAME_PAUSED` | |
+| Q11 | bob: `disband_game` | `NOT_HOST` | |
+| Q12 | Open a new `send.py`, log in as carol | `login_result`, then `game_rejoined`: same `hand` as before, `phase:"passing"`, `hasPassed:false`, `passTo`, `waitingFor:[]`; the others get `player_reconnected` (TC 12.2) | |
+| Q13 | alice: `pass_cards` again | `ALREADY_PASSED` (her pass from before the drop was kept); the other 3 pass → `cards_received` as normal | |
+| Q14 | After the first card of a trick is down, **close** the player whose turn is next, then log them back in | `game_rejoined` has `phase:"playing"`, `cardsOnTable` with that card, `turn` = them; everyone gets `player_turn` again and theirs has `legalCards` | |
+| Q15 | Finish that game | It plays to `game_ended` normally | |
+| Q16 | New game; **close** dave; alice: `disband_game` | alice: success; bob and carol get `game_stopped`, `reason:"host_disbanded"` | |
+| Q17 | Log in as dave afterwards | `login_result` only, no `game_rejoined`; dave is on the main menu | |
+| Q18 | New game; **close** alice (the host) | The others get `host_left` (use case 10); the game is gone | |
+| Q19 | New game; **close** bob AND carol; log bob back in | bob's `game_rejoined` has `waitingFor:["carol"]`; still `GAME_PAUSED` until carol logs in too | |
 
 ---
 
@@ -291,6 +385,10 @@ _Write down any failing test here: ID, date, what happened, and whether it's fix
 ---
 
 ## Change log
+- **2026-11-25 (d):** Section Q (play again, leaving, disconnect/rejoin, disband; #67 and #88).
+- **2026-11-25 (c):** Section P (scoring, game end, match history); H7 (v3→v4); H4 now expects 4; K6–K7 (`gameOverScore`); results now go in TEST_RESULTS.md.
+- **2026-11-25 (b):** Section O (playing tricks, #66); M14 and M17 updated for `legalCards` and the trick number.
+- **2026-11-25 (a):** Section N (change password and ping, #86 and #89).
 - **2026-11-16:** First version. Sections A–H.
 - **2026-11-19:** Added error codes to expected results; B11–B12 (error field); D13–D15 (logout, issue #59).
 - **2026-11-23 (d):** Section M (table setup, dealing, and passing, #71 and #70).

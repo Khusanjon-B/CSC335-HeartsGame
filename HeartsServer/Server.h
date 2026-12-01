@@ -17,6 +17,9 @@
 //   "login"             {username, password}                     -> "login_result"
 //   "logout"            {}                                       -> "logout_result"
 //   "recover_password"  {username, email, pin, newPassword}      -> "recover_password_result"
+//   "change_password"   {currentPassword, newPassword}           -> "change_password_result"
+//   "ping"              {}                                       -> "ping_result"
+//   ...plus the lobby and game commands listed in PROTOCOL.md.
 // Every reply is the command name + "_result", with "success", "error" and
 // "message". "error" is "" on success, or a code from ErrorCodes.h on failure.
 // Problems with the message itself get {"command":"error", "requestId", "error", "message"}.
@@ -124,6 +127,8 @@ private:
     void handleLogin(Connection& conn, const Message& request);
     void handleLogout(Connection& conn, const Message& request);
     void handleRecoverPassword(Connection& conn, const Message& request);
+    void handleChangePassword(Connection& conn, const Message& request);   // use case 4 (#86)
+    void handlePing(Connection& conn, const Message& request);             // use case 22 (#89)
 
     // ---- game sessions / lobbies (issue #64, #63; use cases 8-11) ----
     void handleStartLobby(Connection& conn, const Message& request);   // create + become host
@@ -132,16 +137,60 @@ private:
     void handleLeaveLobby(Connection& conn, const Message& request);   // leave (host leaving disbands)
     void handleStartGame(Connection& conn, const Message& request);    // host starts a full lobby
 
-    // ---- in-game (issues #71, #70; use cases 16, 17) ----
+    // ---- in-game (issues #71, #70, #66; use cases 16, 17, 18) ----
     void handlePassCards(Connection& conn, const Message& request);    // pick 3 cards to pass
+    void handlePlayCard(Connection& conn, const Message& request);     // play one card to the trick
 
     // Tells each player privately about the new round: their hand and the
     // pass direction (round_started). If it's a hold round, play starts at once.
     void announceRound(GameManager& game);
 
-    // Tells everyone whose turn it is (player_turn). For now this is only
-    // the 2-of-Clubs holder leading trick 1; trick play is issue #66.
+    // Tells everyone whose turn it is (player_turn). The player whose turn
+    // it is also gets "legalCards": the cards the rules let them play now.
     void announceTurn(GameManager& game, int seatIndex);
+
+    // Called after the 13th trick of a round: scores it (round_ended), then
+    // deals the next round, or ends the game if someone reached 100 (#69).
+    void finishRound(GameManager& game);
+
+    // The game is over: saves the match to the DB and sends game_ended with
+    // the final scores, places and winners (#68, use case 20).
+    void endGame(GameManager& game);
+
+    // ---- match history (issue #87, use case 6) ----
+    void handleGetMatchHistory(Connection& conn, const Message& request);
+
+    // ---- play again (issue #67, use case 21) ----
+    // Vote yes ({vote:true}, the default) or no. When all 4 say yes, a new
+    // game starts with the same players; a "no" ends it for everyone.
+    void handlePlayAgain(Connection& conn, const Message& request);
+
+    // ---- disconnects mid-game (issue #88, test case 19.2) ----
+
+    // Called when a logged-in connection drops. If it's a non-host seated
+    // at a running game, the game is paused (player_disconnected) and their
+    // seat is kept. Otherwise nothing happens here and the normal leave
+    // rules apply.
+    void pauseForDisconnect(Connection& conn);
+
+    // Called after every successful login. If this player has a seat in a
+    // paused game, puts them back (game_rejoined) and resumes it once
+    // nobody is missing.
+    void rejoinGame(Connection& conn);
+
+    // Host gives up waiting for a disconnected player: game_stopped for all.
+    void handleDisbandGame(Connection& conn, const Message& request);
+
+    // Replies GAME_PAUSED and returns true if the game is waiting for someone.
+    bool refuseIfPaused(Connection& conn, const Message& request, const GameManager& game);
+
+    // Sends `command` to everyone in the session, takes them all out of it,
+    // and deletes the GameManager. Used for host_left and game_stopped.
+    void disbandGame(GameManager& game, const QString& command, QJsonObject fields);
+
+    // Finds the game and seat this connection is playing in. Replies
+    // NOT_IN_GAME and returns false if there isn't one.
+    bool findSeat(Connection& conn, const Message& request, GameManager*& game, int& seat);
 
     // Sends a server-initiated message to ONE seat at the table.
     void sendToSeat(const GameManager& game, int seatIndex, const QString& command,

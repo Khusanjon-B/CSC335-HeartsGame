@@ -187,6 +187,52 @@ The account must **not** be logged in anywhere. After a reset, the player logs i
 
 ---
 
+## Change Password (`change_password`) — use case 4, issue #86
+
+For a **logged-in** player who knows their current password. (Forgot it? That's `recover_password`, used while logged out.)
+
+**Client**
+```json
+{"command": "change_password", "requestId": 5, "currentPassword": "Hearts#2026", "newPassword": "N3wHearts#26"}
+```
+
+**Server, success**
+```json
+{"command": "change_password_result", "requestId": 5, "success": true, "error": "", "message": "password changed"}
+```
+The player stays logged in. Next time they log in, they use the new password.
+
+| `error` | When | Test case |
+|---|---|---|
+| `NOT_LOGGED_IN` | Not logged in | |
+| `MISSING_FIELDS` | Either field missing or blank | |
+| `INVALID_CREDENTIALS` | `currentPassword` is wrong ("your current password is incorrect") | 4.1 |
+| `INVALID_PASSWORD` | `newPassword` breaks the password rule | 4.2 |
+| `SAME_PASSWORD` | `newPassword` is the same as the current one | 4.3 |
+| `SERVER_ERROR` | Database problem ("Account systems could not be reached.") | |
+
+A wrong current password does **not** count toward the login lockout.
+
+---
+
+## Ping (`ping`) — use case 22, issue #89
+
+Checks that the server is reachable. Works **before login** too.
+
+```json
+{"command": "ping", "requestId": 6}
+```
+```json
+{"command": "ping_result", "requestId": 6, "success": true, "error": "", "message": "pong", "serverTime": "2026-11-25T14:03:00"}
+```
+
+**Retry rules (use case 22, for the client):**
+- If 3 pings in a row get no reply, show "could not reach the server".
+- A request with no reply may be resent up to 5 times **with the same `requestId`**, so the reply can still be matched up.
+  After 5 tries, show a connection error.
+
+---
+
 ## Error (`error`)
 
 Sent by the server when a message is broken badly enough that no command can handle it.
@@ -218,30 +264,41 @@ Sent by the server on its own, for example when the operator types into the serv
 | Code | Used by |
 |---|---|
 | `""` (empty) | Every successful `*_result` |
-| `MISSING_FIELDS` | register, login, recover_password |
+| `MISSING_FIELDS` | register, login, recover_password, change_password, join_lobby |
 | `INVALID_USERNAME` | register |
-| `INVALID_PASSWORD` | register, recover_password |
+| `INVALID_PASSWORD` | register, recover_password, change_password |
 | `INVALID_EMAIL` | register |
 | `INVALID_PIN` | register |
-| `INVALID_CREDENTIALS` | register (username or email taken), login |
+| `INVALID_CREDENTIALS` | register (username or email taken), login, change_password (wrong current password) |
 | `ALREADY_LOGGED_IN` | login |
 | `ACCOUNT_IN_USE` | login, recover_password |
 | `ACCOUNT_LOCKED` | login |
-| `NOT_LOGGED_IN` | logout, all lobby commands |
+| `NOT_LOGGED_IN` | logout, change_password, all lobby and game commands |
 | `ALREADY_IN_LOBBY` | start_lobby, join_lobby |
 | `COULD_NOT_CREATE_LOBBY` | start_lobby |
 | `LOBBY_NOT_FOUND` | join_lobby |
 | `LOBBY_FULL` | join_lobby |
 | `GAME_ALREADY_STARTED` | join_lobby, start_game |
 | `NOT_IN_LOBBY` | leave_lobby, start_game |
-| `NOT_HOST` | start_game |
+| `NOT_HOST` | start_game, disband_game |
 | `LOBBY_NOT_FULL` | start_game |
-| `NOT_IN_GAME` | pass_cards |
+| `NOT_IN_GAME` | pass_cards, play_card, play_again, disband_game |
 | `NOT_PASSING_PHASE` | pass_cards |
 | `ALREADY_PASSED` | pass_cards |
-| `INVALID_CARDS` | pass_cards |
+| `INVALID_CARDS` | pass_cards, play_card |
+| `NOT_YOUR_TURN` | play_card |
+| `GAME_PAUSED` | pass_cards, play_card |
+| `GAME_NOT_PAUSED` | disband_game |
+| `GAME_NOT_OVER` | play_again |
+| `ALREADY_VOTED` | play_again |
+| `CARD_NOT_IN_HAND` | play_card |
+| `MUST_LEAD_TWO_OF_CLUBS` | play_card |
+| `MUST_FOLLOW_SUIT` | play_card |
+| `NO_POINTS_FIRST_TRICK` | play_card |
+| `HEARTS_NOT_BROKEN` | play_card |
 | `RECOVERY_FAILED` | recover_password |
-| `SERVER_ERROR` | register, recover_password |
+| `SAME_PASSWORD` | change_password |
+| `SERVER_ERROR` | register, recover_password, change_password, get_match_history |
 | `INVALID_JSON` | error |
 | `MISSING_REQUEST_ID` | error |
 | `UNKNOWN_COMMAND` | error |
@@ -344,8 +401,8 @@ Once a game starts, its lobby closes. It disappears from `get_lobbies`, and `joi
 **Client note for `host_left`:** stop the game, show the "host left" popup, and go back to the home screen.
 The server has already taken you out of the lobby.
 
-> If a player disconnects **during** a game, the others get `player_left`. Test case 19.2
-> (wait for them to come back) belongs to the gameplay issues.
+> **Once a game has started,** leaving and disconnecting follow different rules. See
+> [Leaving and disconnecting during a game](#leaving-and-disconnecting-during-a-game-issue-88-test-cases-122-and-192).
 
 ---
 
@@ -410,7 +467,222 @@ The cards stay in your hand until **all four** players have chosen; then everyon
 
 ### `player_turn` (server → everyone)
 ```json
-{"command": "player_turn", "requestId": -10, "lobbyId": 1, "username": "dave", "playerNum": 4, "trick": 1}
+{"command": "player_turn", "requestId": -10, "lobbyId": 1, "username": "dave", "playerNum": 4, "trick": 1, "leading": true, "legalCards": ["2C"]}
 ```
-If `username` is you, it's your turn. Right now this is only sent for the **first** trick (the 2 of Clubs
-holder leads). Playing cards and the turns after that are issue #66.
+- If `username` is you, it's your turn.
+- `leading` is `true` when this card starts the trick.
+- **`legalCards` is only in the copy sent to the player whose turn it is**: every card the rules let them play
+  right now. Grey out the rest of the hand.
+
+---
+
+## Playing tricks (use case 18, issue #66)
+
+### Rules the server checks
+1. Only the player named in the last `player_turn` may play, and only a card in their hand.
+2. The **first trick** of each round is led with the **2 of Clubs**.
+3. **Follow suit:** if you have a card of the suit that was led, you must play one.
+4. **No points on the first trick:** if you can't follow suit on trick 1, you can't play a heart or the
+   Queen of Spades, unless your hand has nothing else.
+5. **Hearts must be broken:** you can't **lead** a heart until a heart has been played in an earlier trick,
+   unless your hand is only hearts.
+
+The highest card **of the suit that was led** wins the trick. The winner takes the cards and leads the next trick.
+**Points:** each heart is 1 and the Queen of Spades is 13 (26 per round).
+
+### Order of messages for one trick
+```
+everyone   <- player_turn  {username, playerNum, trick, leading, legalCards (only for that player)}
+player     -> play_card    {card}
+player     <- play_card_result {hand}
+everyone   <- card_played  {username, playerNum, card, trick, cardsOnTable, heartsBroken}
+   ... repeated for the next 3 players ...
+everyone   <- trick_won    {username, playerNum, trick, cards, points}
+everyone   <- player_turn  ...the winner leads the next trick
+```
+After trick 13, the round is scored (see [Scoring](#scoring-and-the-end-of-a-round-use-case-19-issue-69)).
+When a game ends, sending `play_card` gets `NOT_YOUR_TURN`.
+
+### Play a card (`play_card`)
+```json
+{"command": "play_card", "requestId": 20, "card": "QS"}
+```
+```json
+{"command": "play_card_result", "requestId": 20, "success": true, "error": "", "message": "card played",
+ "hand": ["7C", "JC", "3D", "6D", "2S", "5S", "8S", "2H", "3H", "4H", "QH"]}
+```
+`hand` is your hand without the card you played.
+
+| `error` | When |
+|---|---|
+| `NOT_IN_GAME` | You're not seated at a started game |
+| `INVALID_CARDS` | `card` isn't a card code |
+| `NOT_YOUR_TURN` | It's someone else's turn, or cards are still being passed |
+| `CARD_NOT_IN_HAND` | You don't have that card |
+| `MUST_LEAD_TWO_OF_CLUBS` | Rule 2 |
+| `MUST_FOLLOW_SUIT` | Rule 3 |
+| `NO_POINTS_FIRST_TRICK` | Rule 4 |
+| `HEARTS_NOT_BROKEN` | Rule 5 |
+
+On any error nothing changes; it's still your turn, so pick another card (use case 18 extension a).
+
+### `card_played` (server → everyone)
+```json
+{"command": "card_played", "requestId": -12, "lobbyId": 1, "username": "dave", "playerNum": 4, "card": "2C", "trick": 1,
+ "cardsOnTable": [{"username": "dave", "playerNum": 4, "card": "2C"}], "heartsBroken": false}
+```
+`cardsOnTable` is the whole trick so far, in play order, so the table can be redrawn from it.
+
+### `trick_won` (server → everyone)
+```json
+{"command": "trick_won", "requestId": -20, "lobbyId": 1, "username": "bob", "playerNum": 2, "trick": 1,
+ "cards": ["2C", "9C", "KC", "4C"], "points": 0}
+```
+Clear the table. `points` is what this trick was worth. The next `player_turn` names the winner.
+
+---
+
+## Scoring and the end of a round (use case 19, issue #69)
+
+After trick 13, everyone gets `round_ended`:
+```json
+{"command": "round_ended", "requestId": -60, "lobbyId": 1, "round": 1,
+ "roundPoints": [3, 0, 4, 19], "scores": [3, 0, 4, 19], "shotTheMoon": ""}
+```
+- `roundPoints`: what each seat scored **this round**. `scores`: running totals. Both are in seat (`players`) order.
+- **Shoot the Moon:** if one player took all 26 points, they score 0 and everyone else scores 26 that round.
+  `shotTheMoon` is their username (otherwise `""`).
+- **Next:**
+  - **Nobody has reached 100:** the next round is dealt straight away, and a new `round_started` arrives.
+    The pass direction keeps rotating (left, right, across, hold).
+  - **Someone has reached 100:** the game ends with `game_ended`.
+
+## Game end (use case 20, issue #68)
+
+```json
+{"command": "game_ended", "requestId": -95, "lobbyId": 1,
+ "players": ["alice", "bob", "carol", "dave"], "scores": [85, 64, 100, 63], "places": [3, 2, 4, 1],
+ "winners": ["dave"], "rounds": 12, "matchId": 7, "saved": true, "message": "Game over!"}
+```
+- **Winner:** the **lowest** score wins. `places` is per seat (1 = winner).
+  Tied scores share a place, so there can be more than one winner, e.g. `[3, 1, 1, 4]` with `winners: ["bob","carol"]`.
+- **What to show:** the final results screen, with **Play Again** (`play_again`) and **Leave** (`leave_lobby`, or `play_again` with `vote:false`) options.
+- **Saving:** the match is saved to every player's history.
+  - **If the database can't be reached:** `saved` is `false`, `matchId` is `-1`, and `message` is "An error occurred while trying to reach the database."
+  - **Results:** they're still shown either way.
+- **Ending the game early:** `gameOverScore` in `server.ini` (default 100) changes the limit, which makes it quick to test.
+
+## Match history (`get_match_history`), use case 6, issue #87
+
+```json
+{"command": "get_match_history", "requestId": 40}
+```
+```json
+{"command": "get_match_history_result", "requestId": 40, "success": true, "error": "", "message": "2 match(es) played",
+ "matches": [
+   {"matchId": 7, "playedAt": "2026-11-25T18:24:55", "rounds": 12, "score": 63, "place": 1, "won": true,
+    "players": [{"username": "alice", "score": 85, "place": 3}, {"username": "bob", "score": 64, "place": 2},
+                {"username": "carol", "score": 100, "place": 4}, {"username": "dave", "score": 63, "place": 1}]}
+ ],
+ "stats": {"gamesPlayed": 2, "wins": 1, "losses": 1, "winPercentage": 50}}
+```
+- **Order:** newest match first. `score`, `place` and `won` are yours. `players` is in seat order.
+- **Stats:** a **win** is place 1, ties included. `losses` = `gamesPlayed` − `wins`. `winPercentage` is rounded to a whole number.
+- **No matches:** `matches` is `[]`, every stat is 0, and `message` is "No matches played yet." (test case 6.1).
+
+| `error` | When |
+|---|---|
+| `NOT_LOGGED_IN` | Not logged in |
+| `SERVER_ERROR` | Database problem ("Account systems could not be reached.") |
+
+---
+
+## Play again (`play_again`), use case 21, issue #67
+
+After `game_ended`, each player votes:
+```json
+{"command": "play_again", "requestId": 60}
+{"command": "play_again", "requestId": 61, "vote": false}
+```
+`vote` defaults to `true`.
+
+**Voting yes**
+```json
+{"command": "play_again_result", "requestId": 60, "success": true, "error": "", "message": "vote counted", "votes": ["alice"], "needed": 4}
+```
+The other players get `play_again_vote`:
+```json
+{"command": "play_again_vote", "requestId": -101, "lobbyId": 1, "username": "alice", "votes": ["alice"], "needed": 4}
+```
+When **all 4** have voted yes (test case 22), everyone gets `game_started` with the same players and
+`"scores":[0,0,0,0]`, then a new `round_started` for round 1. It's the same flow as the first game.
+
+**Voting no, leaving, logging out, or disconnecting** (test case 22.1): there's no rematch. Everyone else gets
+`game_stopped` (see below) and is back on the main menu. The player who voted no gets `success:true, "you left the game"`.
+
+| `error` | When |
+|---|---|
+| `NOT_IN_GAME` | You're not seated at a game |
+| `GAME_NOT_OVER` | There's been no `game_ended` yet |
+| `ALREADY_VOTED` | You already voted yes |
+
+---
+
+## Leaving and disconnecting during a game (issue #88, test cases 12.2 and 19.2)
+
+| What happens | Game in progress | Game over (voting on play again) |
+|---|---|---|
+| **The host** leaves, logs out, or disconnects | `host_left` to everyone; game over (use case 10) | `host_left`; no rematch |
+| **Anyone else** sends `leave_lobby` or `logout` | `game_stopped` (`reason: "player_left"`) to everyone; game over | `game_stopped`; no rematch |
+| **Anyone else's connection drops** | Game **paused**; others get `player_disconnected` | `game_stopped`; no rematch |
+
+**While paused:**
+- **Card actions:** `pass_cards` and `play_card` get `GAME_PAUSED`.
+- **The missing player logs back in:** they're put straight back into their seat with the same cards.
+  - They get `game_rejoined`.
+  - The others get `player_reconnected`.
+  - Once nobody is missing, play resumes: if cards were being played, everyone gets `player_turn` again.
+- **The host gives up waiting:** they send `disband_game`.
+
+```json
+{"command": "player_disconnected", "requestId": -40, "lobbyId": 1, "username": "carol", "playerNum": 3,
+ "message": "carol lost connection. Waiting for them to come back; the host can disband the game."}
+{"command": "player_reconnected", "requestId": -42, "lobbyId": 1, "username": "carol", "playerNum": 3}
+{"command": "game_stopped", "requestId": -45, "lobbyId": 1, "username": "carol", "reason": "player_left",
+ "message": "carol left, so the game was stopped."}
+```
+`game_stopped.reason` tells you why:
+- `"player_left"`: someone left on purpose
+- `"declined"`: someone voted no on play again
+- `"host_disbanded"`: the host used `disband_game`
+
+`username` is who caused it. After `game_stopped`, go back to the main menu; the server has already taken you out.
+
+### `game_rejoined` (server → the player who came back)
+Sent right after their `login_result`. It has everything needed to redraw the table:
+```json
+{"command": "game_rejoined", "requestId": -41, "lobbyId": 1, "players": ["alice", "bob", "carol", "dave"],
+ "playerNum": 3, "host": "alice", "scores": [12, 3, 0, 9], "round": 2, "passDirection": "right", "passTo": "bob",
+ "phase": "playing", "hasPassed": true, "hand": ["4C", "9D", "2S", "QS", "7H"], "trick": 9,
+ "cardsOnTable": [{"username": "bob", "playerNum": 2, "card": "KD"}], "heartsBroken": true,
+ "turn": "carol", "waitingFor": []}
+```
+- `phase`: `"passing"` or `"playing"`.
+- `hasPassed: false` while passing means you still need to send `pass_cards`.
+- `turn`: who plays next (empty while passing).
+- `waitingFor`: anyone **else** still missing. While it isn't empty, the game stays paused.
+
+### Disband a paused game (`disband_game`), host only
+```json
+{"command": "disband_game", "requestId": 70}
+```
+```json
+{"command": "disband_game_result", "requestId": 70, "success": true, "error": "", "message": "game disbanded"}
+```
+The others get `game_stopped` with `reason: "host_disbanded"`. A disconnected player who logs in later just lands on the main menu.
+
+| `error` | When |
+|---|---|
+| `NOT_IN_GAME` | You're not seated at a game |
+| `NOT_HOST` | Only the host can disband |
+| `GAME_NOT_PAUSED` | Nobody is disconnected (only allowed while waiting) |
