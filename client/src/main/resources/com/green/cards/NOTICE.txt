@@ -1,0 +1,7 @@
+Card face artwork: SVG-cards by David Bellot and Huub de Beer, with contributions
+from desphilboy, Thomas Linard, and rhorns.
+
+Source: https://github.com/htdebeer/SVG-cards
+Revision: 6d88bf9c594997b82bc5668ab0877a4e9b717665
+The bundled 2x PNG images are licensed under GNU LGPL version 2.1. See LICENSE
+and AUTHORS in this directory.
