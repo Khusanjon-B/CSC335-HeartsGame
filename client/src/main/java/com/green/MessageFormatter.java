@@ -148,6 +148,24 @@ public class MessageFormatter
         return json.toString();
     }
 
+    public static String playAgain(boolean vote)
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "play_again");
+        if (!vote)
+        {
+            json.addProperty("vote", false);
+        }
+        return json.toString();
+    }
+
+    public static String disbandGame()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "disband_game");
+        return json.toString();
+    }
+
     private static boolean validCardCode(String card)
     {
         return card != null && card.matches("(?i)(?:[2-9]|10|[JQKA])[CDHS]");

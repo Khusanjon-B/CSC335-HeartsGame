@@ -19,10 +19,16 @@
                    text="Hearts Table Preview" textFill="#b62525">
                <font><Font name="System Bold" size="21.0" /></font>
             </Label>
-            <Button fx:id="passButton" layoutX="548.0" layoutY="14.0"
+            <Button fx:id="disbandButton" layoutX="430.0" layoutY="14.0"
+                    onAction="#disbandPausedGame" prefWidth="90.0" text="Disband" />
+            <Button fx:id="passButton" layoutX="530.0" layoutY="14.0"
                     onAction="#passSelectedCards" text="Pass 3" />
-            <Button fx:id="playButton" layoutX="620.0" layoutY="14.0"
+            <Button fx:id="playButton" layoutX="610.0" layoutY="14.0"
                     onAction="#playSelectedCard" text="Play Card" />
+            <Button fx:id="playAgainButton" layoutX="530.0" layoutY="14.0"
+                    onAction="#votePlayAgain" prefWidth="95.0" text="Play Again" />
+            <Button fx:id="leaveGameButton" layoutX="700.0" layoutY="14.0"
+                    onAction="#leaveLiveGame" prefWidth="70.0" text="Leave" />
             <Button fx:id="backButton" layoutX="720.0" layoutY="14.0"
                     onAction="#returnFromDemo" text="Back" />
          </children>

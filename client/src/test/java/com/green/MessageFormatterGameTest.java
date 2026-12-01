@@ -32,4 +32,21 @@ class MessageFormatterGameTest {
         assertThrows(IllegalArgumentException.class,
             () -> MessageFormatter.passCards(List.of("QD", "10S")));
     }
+
+    @Test
+    void playAgainDefaultsToYesAndCanExplicitlyVoteNo() {
+        var yesVote = JsonParser.parseString(MessageFormatter.playAgain(true)).getAsJsonObject();
+        var noVote = JsonParser.parseString(MessageFormatter.playAgain(false)).getAsJsonObject();
+
+        assertEquals("play_again", yesVote.get("command").getAsString());
+        assertEquals(false, yesVote.has("vote"));
+        assertEquals(false, noVote.get("vote").getAsBoolean());
+    }
+
+    @Test
+    void disbandRequestUsesTheProtocolCommand() {
+        var request = JsonParser.parseString(MessageFormatter.disbandGame()).getAsJsonObject();
+
+        assertEquals("disband_game", request.get("command").getAsString());
+    }
 }

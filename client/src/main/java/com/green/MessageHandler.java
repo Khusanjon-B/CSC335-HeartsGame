@@ -77,22 +77,30 @@ public class MessageHandler implements Runnable
                 case "game_started":
                     synchronized (gameEventLock)
                     {
-                        awaitingGameController = true;
+                        awaitingGameController = gameEventHandler == null;
                     }
                     Consumer<JsonObject> lobbyHandler = lobbyEventHandler;
                     if (lobbyHandler != null)
                     {
                         lobbyHandler.accept(json);
                     }
+                    dispatchGameEvent(json);
                     break;
                 case "player_joined":
                 case "player_left":
-                case "host_left":
                     Consumer<JsonObject> handler = lobbyEventHandler;
                     if (handler != null)
                     {
                         handler.accept(json);
                     }
+                    break;
+                case "host_left":
+                    Consumer<JsonObject> hostLeftLobbyHandler = lobbyEventHandler;
+                    if (hostLeftLobbyHandler != null)
+                    {
+                        hostLeftLobbyHandler.accept(json);
+                    }
+                    dispatchGameEventIfActive(json);
                     break;
 
                 case "round_started":
@@ -103,6 +111,10 @@ public class MessageHandler implements Runnable
                 case "trick_won":
                 case "round_ended":
                 case "game_ended":
+                case "play_again_vote":
+                case "game_stopped":
+                case "player_disconnected":
+                case "player_reconnected":
                     dispatchGameEvent(json);
                     break;
                 
@@ -132,6 +144,18 @@ public class MessageHandler implements Runnable
             else
             {
                 handler.accept(event);
+            }
+        }
+
+        private static void dispatchGameEventIfActive(JsonObject event)
+        {
+            synchronized (gameEventLock)
+            {
+                Consumer<JsonObject> handler = gameEventHandler;
+                if (handler != null)
+                {
+                    handler.accept(event);
+                }
             }
         }
     }

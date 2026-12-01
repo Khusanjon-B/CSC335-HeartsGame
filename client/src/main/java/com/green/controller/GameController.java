@@ -13,22 +13,23 @@ import com.green.game.HeartsGame.PassPlan;
 import com.green.game.HeartsGame.PlayResult;
 import com.green.game.HeartsGame.PlayedCard;
 import javafx.animation.Animation;
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
 import javafx.animation.Interpolator;
 import javafx.animation.PauseTransition;
 import javafx.animation.Timeline;
+import javafx.beans.property.DoubleProperty;
+import javafx.beans.property.SimpleDoubleProperty;
 import javafx.fxml.FXML;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 import javafx.scene.text.TextAlignment;
 import javafx.util.Duration;
-import javafx.beans.property.DoubleProperty;
-import javafx.beans.property.SimpleDoubleProperty;
-import javafx.animation.KeyFrame;
-import javafx.animation.KeyValue;
 
 import java.util.ArrayList;
 import java.util.ArrayDeque;
@@ -55,12 +56,19 @@ public class GameController extends Controller {
     @FXML
     private Button playButton;
     @FXML
+    private Button playAgainButton;
+    @FXML
+    private Button leaveGameButton;
+    @FXML
+    private Button disbandButton;
+    @FXML
     private Label tableTitle;
 
     private final Set<String> selectedCards = new LinkedHashSet<>();
     private final Set<String> hiddenHandCards = new LinkedHashSet<>();
     private final Set<String> hiddenTableCards = new LinkedHashSet<>();
     private final Set<String> collectingTableCards = new LinkedHashSet<>();
+    private final Set<String> disconnectedPlayers = new LinkedHashSet<>();
     private final List<AnimationBatch> animationBatches = new ArrayList<>();
     private final List<Animation> activeAnimations = new ArrayList<>();
     private final Deque<JsonObject> liveGameEvents = new ArrayDeque<>();
@@ -73,6 +81,9 @@ public class GameController extends Controller {
     private boolean livePassing;
     private boolean livePassed;
     private boolean liveMyTurn;
+    private boolean liveGameOver;
+    private boolean liveVoteSent;
+    private boolean livePaused;
     private boolean requestPending;
     private int activeFlightBatches;
     private long actionSequence;
@@ -81,6 +92,7 @@ public class GameController extends Controller {
     private int localSeat;
     private int liveRound = 1;
     private int liveTrick = 1;
+    private int liveVotesNeeded = 4;
     private int hoveredCard = -1;
     private int liveCurrentSeat = -1;
     private int pendingPlayHandIndex = -1;
@@ -91,7 +103,9 @@ public class GameController extends Controller {
     private String[] seatNames = {"You", "Player 2", "Player 3", "Player 4"};
     private List<String> liveHand = new ArrayList<>();
     private List<String> liveLegalCards = List.of();
+    private List<String> liveVotes = List.of();
     private List<PlayedCard> liveTrickCards = new ArrayList<>();
+    private int[] livePlaces = {0, 0, 0, 0};
     private boolean liveHeartsBroken;
 
     @FXML
@@ -185,6 +199,111 @@ public class GameController extends Controller {
         }
     }
 
+    @FXML
+    private void votePlayAgain() {
+        if (!liveGame || !liveGameOver || liveVoteSent || requestPending) {
+            return;
+        }
+        long sequence = ++actionSequence;
+        requestPending = true;
+        liveStatus = "Sending your play-again vote...";
+        updateControls();
+        drawTable();
+        RequestManager.requestPlayAgain(true, response -> runOnUiThread(() -> {
+            if (disposed || sequence != actionSequence) {
+                return;
+            }
+            requestPending = false;
+            if (!responseSucceeded(response)) {
+                String error = responseError(response, "Could not submit your vote.");
+                if (response.has("error") && response.get("error").isJsonPrimitive()
+                        && response.getAsJsonPrimitive("error").isString()
+                        && "ALREADY_VOTED".equals(response.get("error").getAsString())) {
+                    liveVoteSent = true;
+                }
+                liveStatus = error;
+            } else {
+                liveVoteSent = true;
+                if (response.has("votes") && response.get("votes").isJsonArray()) {
+                    liveVotes = strings(response.getAsJsonArray("votes"));
+                }
+                if (response.has("needed")) {
+                    liveVotesNeeded = response.get("needed").getAsInt();
+                }
+                liveStatus = "Play-again vote counted (" + liveVotes.size()
+                    + "/" + liveVotesNeeded + ").";
+            }
+            updateControls();
+            drawTable();
+        }));
+    }
+
+    @FXML
+    private void leaveLiveGame() {
+        if (!liveGame || requestPending) {
+            return;
+        }
+        long sequence = ++actionSequence;
+        requestPending = true;
+        liveStatus = "Leaving game...";
+        updateControls();
+        drawTable();
+        RequestManager.requestLeaveLobby(response -> runOnUiThread(() -> {
+            if (disposed || sequence != actionSequence) {
+                return;
+            }
+            requestPending = false;
+            if (responseSucceeded(response)) {
+                finishLiveGame();
+            } else {
+                liveStatus = responseError(response, "Could not leave the game.");
+                updateControls();
+                drawTable();
+            }
+        }));
+    }
+
+    @FXML
+    private void disbandPausedGame() {
+        if (!liveGame || !livePaused || player == null || !player.isHost() || requestPending) {
+            return;
+        }
+        long sequence = ++actionSequence;
+        requestPending = true;
+        liveStatus = "Disbanding paused game...";
+        updateControls();
+        drawTable();
+        RequestManager.requestDisbandGame(response -> runOnUiThread(() -> {
+            if (disposed || sequence != actionSequence) {
+                return;
+            }
+            requestPending = false;
+            if (responseSucceeded(response)) {
+                finishLiveGame();
+            } else {
+                liveStatus = responseError(response, "Could not disband the game.");
+                updateControls();
+                drawTable();
+            }
+        }));
+    }
+
+    private void finishLiveGame() {
+        if (player != null) {
+            player.leaveGame();
+        }
+        MessageHandler.setGameEventHandler(null);
+        app.loadPage("mainMenu.fxml");
+    }
+
+    private void finishLiveGame(String message) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, message);
+        alert.setTitle("Hearts Game");
+        alert.setHeaderText("The game has ended");
+        alert.show();
+        finishLiveGame();
+    }
+
     private void selectCardAt(double x, double y) {
         int index = handCardAt(x, y);
         List<String> hand = currentHand();
@@ -211,6 +330,9 @@ public class GameController extends Controller {
 
     private boolean canSelect(String card) {
         if (requestPending || activeFlightBatches > 0) {
+            return false;
+        }
+        if (liveGame && (livePaused || liveGameOver)) {
             return false;
         }
         if (isPassing()) {
@@ -510,12 +632,16 @@ public class GameController extends Controller {
     private void applyGameEvent(JsonObject event, Runnable onFinished) {
         String command = event.get("command").getAsString();
         switch (command) {
+            case "game_started" -> handleGameStarted(event);
             case "round_started" -> handleRoundStarted(event);
             case "player_passed" -> {
                 String username = event.has("username") ? event.get("username").getAsString() : "A player";
                 liveStatus = username + " passed cards.";
                 drawTable();
             }
+            case "play_again_vote" -> handlePlayAgainVote(event);
+            case "player_disconnected" -> handlePlayerDisconnected(event);
+            case "player_reconnected" -> handlePlayerReconnected(event);
             case "cards_received" -> {
                 handleCardsReceived(event, onFinished);
                 return;
@@ -531,12 +657,87 @@ public class GameController extends Controller {
             }
             case "round_ended" -> handleRoundEnded(event);
             case "game_ended" -> handleGameEnded(event);
+            case "host_left", "game_stopped" -> {
+                String message = event.has("message")
+                    ? event.get("message").getAsString()
+                    : "The game has ended.";
+                finishLiveGame(message);
+                return;
+            }
             default -> {
                 onFinished.run();
                 return;
             }
         }
         onFinished.run();
+    }
+
+    private void handleGameStarted(JsonObject event) {
+        actionSequence++;
+        requestPending = false;
+        liveGameOver = false;
+        liveVoteSent = false;
+        livePaused = false;
+        livePassing = false;
+        livePassed = false;
+        liveMyTurn = false;
+        liveCurrentSeat = -1;
+        liveRound = 1;
+        liveTrick = 1;
+        liveVotes = List.of();
+        liveVotesNeeded = 4;
+        disconnectedPlayers.clear();
+        liveTrickCards.clear();
+        liveHand.clear();
+        liveLegalCards = List.of();
+        selectedCards.clear();
+        hiddenHandCards.clear();
+        hiddenTableCards.clear();
+        collectingTableCards.clear();
+        java.util.Arrays.fill(liveRoundPoints, 0);
+        java.util.Arrays.fill(livePlaces, 0);
+        if (event.has("players") && event.get("players").isJsonArray()) {
+            seatNames = strings(event.getAsJsonArray("players")).toArray(String[]::new);
+        }
+        if (event.has("scores") && event.get("scores").isJsonArray()) {
+            copyScores(event.getAsJsonArray("scores"), liveScores);
+        } else {
+            java.util.Arrays.fill(liveScores, 0);
+        }
+        tableTitle.setText("Hearts Table");
+        liveStatus = "A new game is starting.";
+    }
+
+    private void handlePlayAgainVote(JsonObject event) {
+        if (event.has("votes") && event.get("votes").isJsonArray()) {
+            liveVotes = strings(event.getAsJsonArray("votes"));
+        }
+        if (event.has("needed")) {
+            liveVotesNeeded = event.get("needed").getAsInt();
+        }
+        if (player != null && event.has("username")
+                && player.getUsername().equals(event.get("username").getAsString())) {
+            liveVoteSent = true;
+        }
+        liveStatus = "Play-again votes: " + liveVotes.size() + "/" + liveVotesNeeded + ".";
+    }
+
+    private void handlePlayerDisconnected(JsonObject event) {
+        String username = event.get("username").getAsString();
+        disconnectedPlayers.add(username);
+        livePaused = true;
+        liveStatus = event.has("message")
+            ? event.get("message").getAsString()
+            : username + " disconnected. The game is paused.";
+    }
+
+    private void handlePlayerReconnected(JsonObject event) {
+        String username = event.get("username").getAsString();
+        disconnectedPlayers.remove(username);
+        livePaused = !disconnectedPlayers.isEmpty();
+        liveStatus = livePaused
+            ? username + " reconnected. Waiting for the other players."
+            : username + " reconnected. Play is resuming.";
     }
 
     private void handleRoundStarted(JsonObject event) {
@@ -733,16 +934,38 @@ public class GameController extends Controller {
     private void handleGameEnded(JsonObject event) {
         actionSequence++;
         requestPending = false;
+        liveGameOver = true;
+        liveVoteSent = false;
         liveCurrentSeat = -1;
+        livePaused = false;
+        livePassing = false;
         if (event.has("scores")) {
             copyScores(event.getAsJsonArray("scores"), liveScores);
         }
+        if (event.has("places")) {
+            copyScores(event.getAsJsonArray("places"), livePlaces);
+        }
+        if (event.has("players") && event.get("players").isJsonArray()) {
+            seatNames = strings(event.getAsJsonArray("players")).toArray(String[]::new);
+        }
+        liveVotes = List.of();
+        liveVotesNeeded = 4;
         liveMyTurn = false;
         livePassing = false;
         selectedCards.clear();
+        liveLegalCards = List.of();
+        tableTitle.setText("Final Hearts Results");
         liveStatus = event.has("message") ? event.get("message").getAsString() : "Game over.";
         if (event.has("winners") && event.get("winners").isJsonArray()) {
             liveStatus += " Winner: " + String.join(", ", strings(event.getAsJsonArray("winners")));
+        }
+        if (event.has("rounds")) {
+            liveStatus += " Rounds played: " + event.get("rounds").getAsInt() + ".";
+        }
+        if (event.has("saved") && event.get("saved").isJsonPrimitive()
+                && event.getAsJsonPrimitive("saved").isBoolean()
+                && !event.get("saved").getAsBoolean()) {
+            liveStatus += " Match results were not saved.";
         }
     }
 
@@ -775,27 +998,40 @@ public class GameController extends Controller {
     }
 
     private void updateControls() {
-        if (passButton == null || playButton == null) {
+        if (passButton == null || playButton == null || playAgainButton == null
+                || leaveGameButton == null || disbandButton == null) {
             return;
         }
         boolean passing = isPassing();
         passButton.setVisible(passing);
         passButton.setManaged(passing);
-        passButton.setDisable(requestPending || activeFlightBatches > 0 || selectedCards.size() != 3
-            || (liveGame && livePassed));
+        passButton.setDisable(requestPending || activeFlightBatches > 0 || livePaused
+            || selectedCards.size() != 3 || (liveGame && livePassed));
 
         boolean playing = liveGame
-            ? !livePassing && liveCurrentSeat >= 0
+            ? !liveGameOver && !livePassing && liveCurrentSeat >= 0
             : demoGame != null && demoGame.phase() == HeartsGame.Phase.PLAYING;
         playButton.setVisible(playing);
         playButton.setManaged(playing);
         boolean canPlay = liveGame
-            ? liveMyTurn && selectedCards.size() == 1
+            ? !livePaused && liveMyTurn && selectedCards.size() == 1
                 && liveLegalCards.contains(selectedCards.isEmpty() ? "" : selectedCards.iterator().next())
             : demoGame != null && demoGame.phase() == HeartsGame.Phase.PLAYING
                 && demoGame.currentSeat() == 0 && selectedCards.size() == 1
                 && demoGame.legalCards(0).contains(selectedCards.iterator().next());
         playButton.setDisable(requestPending || activeFlightBatches > 0 || !canPlay);
+
+        boolean showPostGameActions = liveGame && liveGameOver;
+        playAgainButton.setVisible(showPostGameActions);
+        playAgainButton.setManaged(showPostGameActions);
+        playAgainButton.setDisable(requestPending || liveVoteSent);
+        leaveGameButton.setVisible(liveGame);
+        leaveGameButton.setManaged(liveGame);
+        leaveGameButton.setDisable(requestPending);
+        boolean canDisband = liveGame && livePaused && player != null && player.isHost();
+        disbandButton.setVisible(canDisband);
+        disbandButton.setManaged(canDisband);
+        disbandButton.setDisable(requestPending);
     }
 
     private void drawTable() {
@@ -818,8 +1054,9 @@ public class GameController extends Controller {
         String direction = liveGame ? livePassDirection
             : demoGame == null ? "left" : demoGame.passDirection();
         boolean broken = liveGame ? liveHeartsBroken : demoGame != null && demoGame.heartsBroken();
-        drawCaption(graphics, "ROUND " + round + " | " + direction.toUpperCase() + " PASS",
-            380, 18, 12, Color.web("#f4d98a"));
+        String tableCaption = liveGameOver ? "FINAL RESULTS"
+            : livePaused ? "GAME PAUSED" : "ROUND " + round + " | " + direction.toUpperCase() + " PASS";
+        drawCaption(graphics, tableCaption, 380, 18, 12, Color.web("#f4d98a"));
 
         drawSeats(graphics);
         drawOpponentCardBacks(graphics, hand.size());
@@ -882,10 +1119,12 @@ public class GameController extends Controller {
     private void drawSeats(GraphicsContext graphics) {
         for (int seat = 0; seat < 4; seat++) {
             int offset = (seat - localSeat + 4) % 4;
-            String score = liveGame
-                ? liveScores[seat] + " pts (+" + liveRoundPoints[seat] + ")"
-                : demoGame == null ? "0 pts" : demoGame.scores().get(seat)
-                    + " pts (+" + demoGame.roundPoints().get(seat) + ")";
+            String score = liveGameOver
+                ? "Place " + livePlaces[seat] + " | " + liveScores[seat] + " pts"
+                : liveGame
+                    ? liveScores[seat] + " pts (+" + liveRoundPoints[seat] + ")"
+                    : demoGame == null ? "0 pts" : demoGame.scores().get(seat)
+                        + " pts (+" + demoGame.roundPoints().get(seat) + ")";
             if (offset == 0) {
                 drawCaption(graphics, seatNames[seat] + " | " + score, 380, 282, 10,
                     Color.web("#f4d98a"));

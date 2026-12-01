@@ -112,4 +112,14 @@ public class RequestManager
     {
         sendRequest(MessageFormatter.playCard(card), callback);
     }
+
+    public static void requestPlayAgain(boolean vote, Consumer<JsonObject> callback)
+    {
+        sendRequest(MessageFormatter.playAgain(vote), callback);
+    }
+
+    public static void requestDisbandGame(Consumer<JsonObject> callback)
+    {
+        sendRequest(MessageFormatter.disbandGame(), callback);
+    }
 }
