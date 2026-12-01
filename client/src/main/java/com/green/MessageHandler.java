@@ -146,16 +146,16 @@ public class MessageHandler implements Runnable
                 handler.accept(event);
             }
         }
+    }
 
-        private static void dispatchGameEventIfActive(JsonObject event)
+    private static void dispatchGameEventIfActive(JsonObject event)
+    {
+        synchronized (gameEventLock)
         {
-            synchronized (gameEventLock)
+            Consumer<JsonObject> handler = gameEventHandler;
+            if (handler != null)
             {
-                Consumer<JsonObject> handler = gameEventHandler;
-                if (handler != null)
-                {
-                    handler.accept(event);
-                }
+                handler.accept(event);
             }
         }
     }
