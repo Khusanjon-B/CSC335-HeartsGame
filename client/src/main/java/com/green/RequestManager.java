@@ -3,6 +3,7 @@ package com.green;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.List;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -100,5 +101,15 @@ public class RequestManager
     public static void requestStartGame(Consumer<JsonObject> callback)
     {
         sendRequest(MessageFormatter.startGame(), callback);
+    }
+
+    public static void requestPassCards(List<String> cards, Consumer<JsonObject> callback)
+    {
+        sendRequest(MessageFormatter.passCards(cards), callback);
+    }
+
+    public static void requestPlayCard(String card, Consumer<JsonObject> callback)
+    {
+        sendRequest(MessageFormatter.playCard(card), callback);
     }
 }

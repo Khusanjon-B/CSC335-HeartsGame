@@ -2,15 +2,40 @@ package com.green;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
 public class MessageHandler implements Runnable
 {
     private static volatile Consumer<JsonObject> lobbyEventHandler;
+    private static volatile Consumer<JsonObject> gameEventHandler;
+    private static final Object gameEventLock = new Object();
+    private static final ConcurrentLinkedQueue<JsonObject> pendingGameEvents = new ConcurrentLinkedQueue<>();
+    private static boolean awaitingGameController;
 
     public static void setLobbyEventHandler(Consumer<JsonObject> handler)
     {
         lobbyEventHandler = handler;
+    }
+
+    public static void setGameEventHandler(Consumer<JsonObject> handler)
+    {
+        synchronized (gameEventLock)
+        {
+            gameEventHandler = handler;
+            if (handler == null)
+            {
+                awaitingGameController = false;
+                pendingGameEvents.clear();
+                return;
+            }
+            JsonObject event;
+            while ((event = pendingGameEvents.poll()) != null)
+            {
+                handler.accept(event);
+            }
+            awaitingGameController = false;
+        }
     }
 
     @Override
@@ -50,6 +75,16 @@ public class MessageHandler implements Runnable
             switch (command)
             {
                 case "game_started":
+                    synchronized (gameEventLock)
+                    {
+                        awaitingGameController = true;
+                    }
+                    Consumer<JsonObject> lobbyHandler = lobbyEventHandler;
+                    if (lobbyHandler != null)
+                    {
+                        lobbyHandler.accept(json);
+                    }
+                    break;
                 case "player_joined":
                 case "player_left":
                 case "host_left":
@@ -58,6 +93,17 @@ public class MessageHandler implements Runnable
                     {
                         handler.accept(json);
                     }
+                    break;
+
+                case "round_started":
+                case "player_passed":
+                case "cards_received":
+                case "player_turn":
+                case "card_played":
+                case "trick_won":
+                case "round_ended":
+                case "game_ended":
+                    dispatchGameEvent(json);
                     break;
                 
                 default:
@@ -68,6 +114,25 @@ public class MessageHandler implements Runnable
         catch (Exception e) 
         {
             System.out.println("Invalid server message: " + e.getMessage());
+        }
+    }
+
+    private static void dispatchGameEvent(JsonObject event)
+    {
+        synchronized (gameEventLock)
+        {
+            Consumer<JsonObject> handler = gameEventHandler;
+            if (handler == null)
+            {
+                if (awaitingGameController)
+                {
+                    pendingGameEvents.offer(event);
+                }
+            }
+            else
+            {
+                handler.accept(event);
+            }
         }
     }
 }

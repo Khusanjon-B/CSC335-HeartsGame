@@ -1,6 +1,9 @@
 package com.green;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+
+import java.util.List;
 
 public class MessageFormatter 
 {
@@ -116,5 +119,37 @@ public class MessageFormatter
         JsonObject json = new JsonObject();
         json.addProperty("command", "start_game");
         return json.toString();
+    }
+
+    public static String passCards(List<String> cards)
+    {
+        if (cards == null || cards.size() != 3 || cards.stream().distinct().count() != 3
+                || cards.stream().anyMatch(card -> !validCardCode(card)))
+        {
+            throw new IllegalArgumentException("Exactly three different cards are required");
+        }
+        JsonObject json = new JsonObject();
+        JsonArray cardArray = new JsonArray();
+        cards.forEach(cardArray::add);
+        json.addProperty("command", "pass_cards");
+        json.add("cards", cardArray);
+        return json.toString();
+    }
+
+    public static String playCard(String card)
+    {
+        if (!validCardCode(card))
+        {
+            throw new IllegalArgumentException("Invalid card code");
+        }
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "play_card");
+        json.addProperty("card", card);
+        return json.toString();
+    }
+
+    private static boolean validCardCode(String card)
+    {
+        return card != null && card.matches("(?i)(?:[2-9]|10|[JQKA])[CDHS]");
     }
 }

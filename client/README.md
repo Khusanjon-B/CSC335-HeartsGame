@@ -16,4 +16,6 @@ The bundled images are the 2× PNG exports from [htdebeer/SVG-cards](https://git
 
 ## Table preview
 
-Choose **Try Demo Table** from the login screen to preview the table without signing in or joining a lobby. The preview uses protocol-format card codes and the protocol's 2 of Clubs opening lead; selecting a card only highlights it and does not send game actions.
+Choose **Try Demo Table** from the login screen to play an offline round without signing in or joining a lobby. Select three cards to pass, then select and play legal cards against simulated opponents. The demo deals locally and follows the passing order, opening lead, trick, and scoring rules in `HeartsServer/PROTOCOL.md`.
+
+The same table handles live games: it sends `pass_cards` and `play_card` requests and renders the server's round, turn, card-play, trick-won, and scoring events. Card movements are animated in both modes.
