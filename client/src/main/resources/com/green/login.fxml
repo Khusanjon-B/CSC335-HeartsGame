@@ -15,8 +15,9 @@
             <TextField fx:id="usernameField" layoutX="325.0" layoutY="172.0" promptText="Username" />
             <PasswordField fx:id="passwordField" layoutX="325.0" layoutY="212.0" promptText="Password" />
             <Button alignment="CENTER" layoutX="325.0" layoutY="252.0" mnemonicParsing="false" onAction="#attemptLogIn" prefHeight="25.0" prefWidth="149.0" text="Log In" />
-            <Button alignment="CENTER" layoutX="325.0" layoutY="340.0" mnemonicParsing="false" onAction="#goToSignUp" prefHeight="25.0" prefWidth="149.0" text="Create New Account" />
-            <Button alignment="CENTER" layoutX="325.0" layoutY="384.0" mnemonicParsing="false" onAction="#goToForgotPassword" prefHeight="25.0" prefWidth="149.0" text="Forgot Password" />
+            <Button alignment="CENTER" layoutX="325.0" layoutY="310.0" mnemonicParsing="false" onAction="#openDemo" prefHeight="25.0" prefWidth="149.0" text="Try Demo Table" />
+            <Button alignment="CENTER" layoutX="325.0" layoutY="350.0" mnemonicParsing="false" onAction="#goToSignUp" prefHeight="25.0" prefWidth="149.0" text="Create New Account" />
+            <Button alignment="CENTER" layoutX="325.0" layoutY="390.0" mnemonicParsing="false" onAction="#goToForgotPassword" prefHeight="25.0" prefWidth="149.0" text="Forgot Password" />
             <Text fill="#ff3d3d" layoutX="250.0" layoutY="102.0" strokeType="OUTSIDE" strokeWidth="0.0" text="Hearts" textAlignment="CENTER" wrappingWidth="305.3886413574219">
                <font>
                   <Font name="System Bold" size="70.0" />

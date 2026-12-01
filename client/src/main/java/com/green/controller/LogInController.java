@@ -48,5 +48,10 @@ public class LogInController extends Controller{
     @FXML private void goToForgotPassword(){
         app.loadPage("forgotPassword.fxml");
     }
+
+    @FXML
+    private void openDemo() {
+        app.loadPage("game.fxml");
+    }
     
 }

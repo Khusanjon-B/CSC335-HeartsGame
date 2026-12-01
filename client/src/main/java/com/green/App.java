@@ -31,6 +31,7 @@ public class App extends Application{
     public void start(Stage arg0) throws Exception {
         this.stage = new Stage();
         this.stage.setTitle("cards");
+        this.stage.setResizable(false);
         root = new Pane();
         try{
             loader = new FXMLLoader(getClass().getResource("login.fxml"));
