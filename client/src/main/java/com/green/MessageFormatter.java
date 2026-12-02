@@ -1,6 +1,9 @@
 package com.green;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+
+import java.util.List;
 
 public class MessageFormatter 
 {
@@ -80,5 +83,91 @@ public class MessageFormatter
         JsonObject json = new JsonObject();
         json.addProperty("command", "logout");
         return json.toString();
+    }
+
+    public static String startLobby()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "start_lobby");
+        return json.toString();
+    }
+
+    public static String getLobbies()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "get_lobbies");
+        return json.toString();
+    }
+
+    public static String joinLobby(int lobbyId)
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "join_lobby");
+        json.addProperty("lobbyId", lobbyId);
+        return json.toString();
+    }
+
+    public static String leaveLobby()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "leave_lobby");
+        return json.toString();
+    }
+
+    public static String startGame()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "start_game");
+        return json.toString();
+    }
+
+    public static String passCards(List<String> cards)
+    {
+        if (cards == null || cards.size() != 3 || cards.stream().distinct().count() != 3
+                || cards.stream().anyMatch(card -> !validCardCode(card)))
+        {
+            throw new IllegalArgumentException("Exactly three different cards are required");
+        }
+        JsonObject json = new JsonObject();
+        JsonArray cardArray = new JsonArray();
+        cards.forEach(cardArray::add);
+        json.addProperty("command", "pass_cards");
+        json.add("cards", cardArray);
+        return json.toString();
+    }
+
+    public static String playCard(String card)
+    {
+        if (!validCardCode(card))
+        {
+            throw new IllegalArgumentException("Invalid card code");
+        }
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "play_card");
+        json.addProperty("card", card);
+        return json.toString();
+    }
+
+    public static String playAgain(boolean vote)
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "play_again");
+        if (!vote)
+        {
+            json.addProperty("vote", false);
+        }
+        return json.toString();
+    }
+
+    public static String disbandGame()
+    {
+        JsonObject json = new JsonObject();
+        json.addProperty("command", "disband_game");
+        return json.toString();
+    }
+
+    private static boolean validCardCode(String card)
+    {
+        return card != null && card.matches("(?i)(?:[2-9]|10|[JQKA])[CDHS]");
     }
 }
